@@ -1,0 +1,166 @@
+"""
+Simple AI agent skeleton
+
+This module provides a minimal, well-documented starting point for an AI agent.
+It is intentionally dependency-free so you can drop it into most projects and
+wire in a real model (OpenAI, Hugging Face, etc.) later.
+
+Files you might pair this with:
+- config.py    (for constants and credentials)
+- memory.py    (simple persistence for conversation history)
+- tools.py     (helper functions the agent can call)
+
+Usage (example):
+    python agent.py --prompt "Hello, agent!"
+"""
+
+from __future__ import annotations
+from dataclasses import dataclass, field
+from typing import List, Dict, Callable, Optional
+import argparse
+import json
+import time
+import logging
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
+
+
+@dataclass
+class Message:
+    role: str  # e.g. 'user', 'agent', 'system'
+    text: str
+    meta: Dict = field(default_factory=dict)
+
+
+class SimpleMemory:
+    """A very small in-memory conversation memory store.
+
+    Swap this out for a persistent DB or embedding-backed store later.
+    """
+
+    def __init__(self, max_size: int = 100):
+        self.max_size = max_size
+        self._store: List[Message] = []
+
+    def add(self, message: Message) -> None:
+        self._store.append(message)
+        if len(self._store) > self.max_size:
+            self._store.pop(0)
+
+    def get_recent(self, n: int = 10) -> List[Message]:
+        return self._store[-n:]
+
+    def as_list(self) -> List[Dict]:
+        return [m.__dict__ for m in self._store]
+
+
+class Agent:
+    """Minimal agent class.
+
+    Responsibilities:
+    - Keep simple memory
+    - Support pluggable tools (callable functions)
+    - Provide `respond` method which returns a string reply
+
+    Replace the ``_generate_response`` implementation with calls to a real LLM.
+    """
+
+    def __init__(self, name: str = "SimpleAgent"):
+        self.name = name
+        self.memory = SimpleMemory()
+        self.tools: Dict[str, Callable[..., str]] = {}
+        self.system_prompt = (
+            "You are a helpful assistant. Answer concisely and clearly."
+        )
+
+    def add_tool(self, name: str, fn: Callable[..., str]) -> None:
+        """Register a tool the agent can call later by name."""
+        self.tools[name] = fn
+        logging.debug("Tool registered: %s", name)
+
+    def _generate_response(self, prompt: str, context: Optional[List[Message]] = None) -> str:
+        """Create a response to the prompt.
+
+        Current implementation: very small rule-based fallback so the agent is usable
+        without an LLM. Replace this with real model calls (OpenAI, transformers, etc.).
+        """
+        # incorporate recent context into a naive response
+        recent = context or self.memory.get_recent(6)
+        recent_text = "\n".join(f"{m.role}: {m.text}" for m in recent)
+
+        # Example rule: if user asks to call a tool, try to route
+        if prompt.strip().lower().startswith("call:"):
+            # expected format: "call: <tool_name> arg1 arg2"
+            try:
+                parts = prompt.split()
+                tool_name = parts[1]
+                args = parts[2:]
+                if tool_name in self.tools:
+                    result = self.tools[tool_name](*args)
+                    return f"[tool:{tool_name}] {result}"
+                else:
+                    return f"I don't have a tool named '{tool_name}'."
+            except Exception as e:
+                logging.exception("Tool call failed")
+                return f"Tool call failed: {e}"
+
+        # Simple echo-like behaviour with small heuristics
+        if "help" in prompt.lower():
+            return "I can: answer questions, call tools (use 'call: <tool> ...'), and remember short chat history."
+
+        if len(prompt.strip()) == 0:
+            return "Please say something — I'm here to help."
+
+        # fallback: reflect the prompt and show a short context preview
+        ctx_preview = (recent_text[:200] + "...") if recent_text else "(no recent context)"
+        return f"You said: '{prompt}'.\nContext: {ctx_preview}"
+
+    def respond(self, user_text: str) -> str:
+        """Public method to handle user input and return the agent's reply.
+
+        It stores the user message in memory, generates a response, stores that too,
+        and returns the response text.
+        """
+        self.memory.add(Message(role="user", text=user_text))
+        logging.info("User: %s", user_text)
+
+        response = self._generate_response(user_text)
+
+        self.memory.add(Message(role="agent", text=response))
+        logging.info("Agent: %s", response)
+        return response
+
+
+# Example toy tool
+def current_time_tool(*_args) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run the simple AI agent")
+    parser.add_argument("--prompt", "-p", type=str, default=None, help="Question or prompt for the agent")
+    args = parser.parse_args()
+
+    agent = Agent(name="DemoAgent")
+    agent.add_tool("time", current_time_tool)
+
+    if args.prompt:
+        resp = agent.respond(args.prompt)
+        print(resp)
+    else:
+        # interactive REPL
+        print("DemoAgent REPL — type 'exit' to quit. Use 'call: time' to call the time tool.")
+        while True:
+            try:
+                user_in = input("you> ")
+            except (EOFError, KeyboardInterrupt):
+                print("\nBye")
+                break
+            if user_in.strip().lower() in ("exit", "quit"):
+                print("Goodbye")
+                break
+            print(agent.respond(user_in))
+
+
+if __name__ == "__main__":
+    main()
